@@ -56,6 +56,7 @@ deploy_sandbox() {
     tar -czf "$ART/acme-$v.tar.gz" -C "$TEST_TMP/pk" app.py
     (cd "$ART" && sha256sum "acme-$v.tar.gz" >"acme-$v.tar.gz.sha256")
   done
+  # shellcheck disable=SC2016
   make_stub systemctl 'echo "systemctl $*" >> "$STUB_CALLS"; exit 0'
   cat >"$STUB_DIR/curl" <<'STUB'
 #!/bin/sh
