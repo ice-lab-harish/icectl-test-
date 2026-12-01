@@ -53,7 +53,6 @@ exceeds_threshold() {
   awk -v r="$1" -v t="$2" 'BEGIN { exit !(r > t) }'
 }
 
-
 # _sorted_top10 ARRAYNAME -> "count<TAB>key" lines, highest first
 _sorted_top10() {
   local -n _arr="$1"
