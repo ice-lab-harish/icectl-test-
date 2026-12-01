@@ -42,7 +42,7 @@ _log() {
   local color reset=''
   color="$(_log_color "$level")"
   [[ -n "$color" ]] && reset=$'\033[0m'
-  printf '%s[%(%Y-%m-%d %H:%M:%S)T] [%-5s] %s%s\n' \
+  printf '%s[%(%Y-%m-%d %H:%M:%S %Z)T] [%-5s] %s%s\n' \
     "$color" -1 "$level" "$*" "$reset" >&2
 }
 

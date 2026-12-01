@@ -4,7 +4,7 @@
 
 ## Features
 
-- User onboarding and removal from CSV files
+- Automated CSV user provisioning and account cleanup
 - Web access-log analysis with text, JSON, and HTML reports
 - Application deployment, release listing, and rollback
 - Parallel command execution across SSH host groups
