@@ -1,413 +1,282 @@
 #!/usr/bin/env bash
-
-# Log analysis commands for icectl
+# Log analysis commands for icectl.
+# Settings: ICECTL_ERROR_THRESHOLD, WEBHOOK_URL, ICECTL_ALERT_LOG, ICECTL_RETRY_SLEEP
 
 logs_help() {
-  cat <<'EOF'
+  cat <<'HELP'
 icectl logs - Log analysis commands
 
 USAGE:
-    icectl logs analyze [OPTIONS]
-
-COMMANDS:
-    analyze          Analyze an access log
+  icectl logs analyze -f FILE [OPTIONS]
 
 OPTIONS:
-    -f, --file FILE          Input access log file (required)
-    -d, --date YYYY-MM-DD    Date to analyze
-    -o, --output FORMAT      Output format: text, json, html
-    -t, --threshold NUMBER   5xx alert threshold (0-100)
-    -h, --help               Display help
+  -f, --file FILE          Access log to analyze (required)
+  -d, --date YYYY-MM-DD    Day to analyze (default: yesterday)
+  -o, --output FORMAT      text (default), json or html; report goes to stdout
+  -t, --threshold N        5xx alert threshold in percent, 0-100 (default: 5)
+  -h, --help               Show this help
+
+ALERTS:
+  If the 5xx rate is strictly above the threshold, a message is POSTed to
+  WEBHOOK_URL (3 attempts). With --dry-run no alert is sent.
+  Failed deliveries are recorded in ICECTL_ALERT_LOG
+  (default: ~/.local/state/icectl/alerts.log).
+
+EXIT CODES:
+  0 ok   1 runtime error   2 usage error   3 alert delivery failed
 
 EXAMPLES:
-    icectl logs analyze -f access.log
-    icectl logs analyze -f access.log -d 2026-10-20
-    icectl logs analyze -f access.log -o json
-EOF
+  icectl logs analyze -f access.log -d 2026-10-20
+  icectl logs analyze -f access.log -d 2026-10-20 -o json | jq .
+HELP
 }
 
-logs_analyze_help() {
-  logs_help
+alert_log_path() {
+  echo "${ICECTL_ALERT_LOG:-${HOME:-/tmp}/.local/state/icectl/alerts.log}"
 }
 
-# Send alert to configured webhook
+alert_log_write() {
+  local f
+  f="$(alert_log_path)"
+  ensure_dir "$(dirname -- "$f")" || return 0
+  printf '[%(%Y-%m-%d %H:%M:%S)T] ERROR: %s\n' -1 "$*" >>"$f"
+}
+
 send_alert() {
-  local message="$1"
-  local attempt=1
-  local max_attempts=3
-  local alert_log="alerts.log"
-  local payload
-
+  local message="$1" attempt=1 max=3 payload
   if [[ -z "${WEBHOOK_URL:-}" ]]; then
-    printf '[%s] ERROR: WEBHOOK_URL is not configured. %s\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" "$message" >>"$alert_log"
+    alert_log_write "WEBHOOK_URL is not configured. $message"
     log_error "WEBHOOK_URL is not configured."
     return 1
   fi
-
-  payload=$(jq -n --arg message "$message" '{message: $message}')
-
-  while ((attempt <= max_attempts)); do
-    if curl --fail --silent --show-error \
-      --max-time 10 \
-      -H "Content-Type: application/json" \
-      -d "$payload" \
-      "$WEBHOOK_URL"; then
-
+  payload="$(jq -n --arg message "$message" '{message: $message}')"
+  while ((attempt <= max)); do
+    if curl --fail --silent --show-error --max-time 10 \
+      -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL" >/dev/null; then
       log_info "Alert sent successfully."
       return 0
     fi
-
-    printf '[%s] ERROR: Alert delivery failed (attempt %s/%s): %s\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" \
-      "$attempt" "$max_attempts" "$message" >>"$alert_log"
-
-    ((attempt++))
-
-    if ((attempt <= max_attempts)); then
-      sleep "$((attempt - 1))"
-    fi
+    alert_log_write "Alert delivery failed (attempt $attempt/$max): $message"
+    if ((attempt < max)); then sleep "$((attempt * ${ICECTL_RETRY_SLEEP:-1}))"; fi
+    ((attempt += 1))
   done
-
-  log_error "Alert delivery failed after 3 attempts."
+  log_error "Alert delivery failed after $max attempts."
   return 1
 }
 
-logs_analyze() {
-  local LOG_FILE=""
-  local ANALYSIS_DATE=""
-  local OUTPUT_FORMAT="text"
-  local ERROR_THRESHOLD="5"
+# valid_date YYYY-MM-DD: real calendar date?
+valid_date() {
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] &&
+    [[ "$(date -d "$1" +%F 2>/dev/null)" == "$1" ]]
+}
 
-  local -a args=()
-  local opt
+# valid_threshold N: number in 0..100
+valid_threshold() {
+  [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]] &&
+    awk -v t="$1" 'BEGIN { exit !(t >= 0 && t <= 100) }'
+}
 
-  # Display help
-  if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    logs_analyze_help
-    return 0
-  fi
+# calc_rate PART TOTAL -> percentage with 2 decimals (0.00 when TOTAL is 0)
+calc_rate() {
+  awk -v p="$1" -v t="$2" 'BEGIN { if (t > 0) printf "%.2f", p / t * 100; else printf "0.00" }'
+}
 
-  # Convert long options into short options
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --file)
-        args+=("-f")
-        shift
-        ;;
-      --date)
-        args+=("-d")
-        shift
-        ;;
-      --output)
-        args+=("-o")
-        shift
-        ;;
-      --threshold)
-        args+=("-t")
-        shift
-        ;;
-      --file=*)
-        args+=("-f" "${1#*=}")
-        shift
-        ;;
-      --date=*)
-        args+=("-d" "${1#*=}")
-        shift
-        ;;
-      --output=*)
-        args+=("-o" "${1#*=}")
-        shift
-        ;;
-      --threshold=*)
-        args+=("-t" "${1#*=}")
-        shift
-        ;;
-      *)
-        args+=("$1")
-        shift
-        ;;
-    esac
+# exceeds_threshold RATE THRESHOLD: true only when RATE > THRESHOLD
+exceeds_threshold() {
+  awk -v r="$1" -v t="$2" 'BEGIN { exit !(r > t) }'
+}
+
+_html_escape() {
+  local v="$1"
+  v="${v//&/&amp;}"
+  v="${v//</&lt;}"
+  v="${v//>/&gt;}"
+  v="${v//\"/&quot;}"
+  printf '%s' "$v"
+}
+
+# _sorted_top10 ARRAYNAME -> "count<TAB>key" lines, highest first
+_sorted_top10() {
+  local -n _arr="$1"
+  local k
+  for k in "${!_arr[@]}"; do printf '%s\t%s\n' "${_arr[$k]}" "$k"; done |
+    sort -t$'\t' -k1,1nr -k2,2 | head -10
+}
+
+print_top10() {
+  local count name
+  _sorted_top10 "$1" | while IFS=$'\t' read -r count name; do
+    printf '%-10s %s\n' "$count" "$name"
   done
+}
 
-  set -- "${args[@]}"
+html_rows() {
+  local count name
+  _sorted_top10 "$1" | while IFS=$'\t' read -r count name; do
+    printf '        <tr><td>%s</td><td>%s</td></tr>\n' "$(_html_escape "$name")" "$count"
+  done
+}
 
-  # Parse short options
-  OPTIND=1
-  while getopts ":f:d:o:t:h" opt; do
-    case "$opt" in
-      f) LOG_FILE="$OPTARG" ;;
-      d) ANALYSIS_DATE="$OPTARG" ;;
-      o) OUTPUT_FORMAT="$OPTARG" ;;
-      t) ERROR_THRESHOLD="$OPTARG" ;;
-      h)
-        logs_analyze_help
+# map_json ARRAYNAME -> JSON object {key: count}; {} when empty
+map_json() {
+  local -n _m="$1"
+  local k
+  for k in "${!_m[@]}"; do printf '%s\t%s\n' "$k" "${_m[$k]}"; done |
+    jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries'
+}
+
+logs_analyze() {
+  local log_file="" day="" format="text"
+  local threshold="${ICECTL_ERROR_THRESHOLD:-5}"
+
+  while (($# > 0)); do
+    case "$1" in
+      -h | --help)
+        logs_help
         return 0
         ;;
-      :)
-        log_error "Option -$OPTARG requires an argument."
-        return 2
+      -f | --file | -d | --date | -o | --output | -t | --threshold)
+        if (($# < 2)); then
+          log_error "Option $1 requires a value."
+          return 2
+        fi
+        case "$1" in
+          -f | --file) log_file="$2" ;;
+          -d | --date) day="$2" ;;
+          -o | --output) format="$2" ;;
+          *) threshold="$2" ;;
+        esac
+        shift 2
         ;;
-      \?)
-        log_error "Invalid option: -$OPTARG"
+      --file=*) log_file="${1#*=}" && shift ;;
+      --date=*) day="${1#*=}" && shift ;;
+      --output=*) format="${1#*=}" && shift ;;
+      --threshold=*) threshold="${1#*=}" && shift ;;
+      *)
+        log_error "Unknown argument: $1"
         return 2
         ;;
     esac
   done
 
-  shift $((OPTIND - 1))
-
-  if [[ $# -gt 0 ]]; then
-    log_error "Unexpected argument: $1"
+  if ! require_arg "$log_file" "log file (-f)"; then
+    logs_help >&2
     return 2
   fi
-
-  # Validate required input file
-  if ! require_arg "$LOG_FILE" "log file"; then
-    logs_analyze_help
+  if [[ ! -f "$log_file" || ! -r "$log_file" ]]; then
+    log_error "Log file not found or not readable: $log_file"
     return 2
   fi
-
-  if [[ ! -f "$LOG_FILE" || ! -r "$LOG_FILE" ]]; then
-    log_error "Log file not found or not readable: $LOG_FILE"
+  if [[ ! -s "$log_file" ]]; then
+    log_error "Log file is empty: $log_file"
     return 2
   fi
-
-  if [[ ! -s "$LOG_FILE" ]]; then
-    log_error "Log file is empty: $LOG_FILE"
+  if [[ -n "$day" ]] && ! valid_date "$day"; then
+    log_error "Invalid date. Use YYYY-MM-DD."
     return 2
   fi
-
-  # Validate date
-  if [[ -n "$ANALYSIS_DATE" ]]; then
-    if ! [[ "$ANALYSIS_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
-      ! date -d "$ANALYSIS_DATE" >/dev/null 2>&1 ||
-      [[ "$(date -d "$ANALYSIS_DATE" +%F)" != "$ANALYSIS_DATE" ]]; then
-      log_error "Invalid date. Use YYYY-MM-DD."
-      return 2
-    fi
-  fi
-
-  # Validate output format
-  if [[ ! "$OUTPUT_FORMAT" =~ ^(text|json|html)$ ]]; then
-    log_error "Invalid output format: $OUTPUT_FORMAT"
+  if [[ ! "$format" =~ ^(text|json|html)$ ]]; then
+    log_error "Invalid output format: $format (use text, json or html)"
     return 2
   fi
-
-  # Validate threshold
-  if ! [[ "$ERROR_THRESHOLD" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
-    ! awk -v t="$ERROR_THRESHOLD" 'BEGIN { exit !(t >= 0 && t <= 100) }'; then
+  if ! valid_threshold "$threshold"; then
     log_error "Threshold must be a number between 0 and 100."
     return 2
   fi
+  require_command jq || return 1
 
-  log_info "Log file: $LOG_FILE"
-  log_info "Output format: $OUTPUT_FORMAT"
-  log_info "Threshold: $ERROR_THRESHOLD"
-  log_info "Input validation passed."
+  [[ -n "$day" ]] || day="$(date -d yesterday +%F)"
+  local log_date
+  log_date="$(date -d "$day" +%d/%b/%Y)"
+  log_info "Analyzing $log_file for $day (format=$format, threshold=$threshold%)"
 
-  # Check required analysis commands
-  for cmd in awk sort head date; do
-    if ! require_command "$cmd"; then
-      return 1
-    fi
-  done
+  local -A status_count=() ip_count=() path_count=() hour_count=()
+  local total=0 errors=0 server_errors=0
+  local ip ts path status hour
 
-  # Initialize analysis arrays and counters
-  local -A status_count=()
-  local -A ip_count=()
-  local -A path_count=()
-  local -A hour_count=()
-
-  local total_requests=0
-  local error_requests=0
-  local server_errors=0
-
-  local line ip timestamp path status hour
-  local LOG_DATE
-
-  # Default analysis date: yesterday
-  if [[ -z "$ANALYSIS_DATE" ]]; then
-    ANALYSIS_DATE=$(date -d yesterday +%F)
-  fi
-
-  LOG_DATE=$(date -d "$ANALYSIS_DATE" +%d/%b/%Y)
-
-  # Process matching access-log entries
-  while IFS= read -r line; do
-
-    if [[ ! "$line" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+-[[:space:]]+-[[:space:]]\[ ]]; then
+  while read -r ip _ _ ts _ _ path _ status _; do
+    ts="${ts#\[}"
+    [[ "$ts" == "$log_date"* ]] || continue
+    if [[ ! "$status" =~ ^[0-9]{3}$ ]]; then
+      log_debug "Skipping line with bad status: $ip $path"
       continue
     fi
-
-    ip=$(awk '{print $1}' <<<"$line")
-    timestamp=$(awk '{gsub(/^\[/,"",$4); print $4}' <<<"$line")
-    path=$(awk '{print $7}' <<<"$line")
-    status=$(awk '{print $9}' <<<"$line")
-
-    if [[ "$timestamp" != "$LOG_DATE"* ]]; then
-      continue
-    fi
-
-    ((total_requests += 1))
-    status_count["$status"]=$((${status_count["$status"]:-0} + 1))
-    ip_count["$ip"]=$((${ip_count["$ip"]:-0} + 1))
-    path_count["$path"]=$((${path_count["$path"]:-0} + 1))
-
-    if ((status >= 400)); then
-      ((error_requests += 1))
-    fi
-
-    if ((status >= 500)); then
-      ((server_errors += 1))
-    fi
-
-    hour="${timestamp#*:}"
+    ((total += 1))
+    status_count[$status]=$((${status_count[$status]:-0} + 1))
+    ip_count[$ip]=$((${ip_count[$ip]:-0} + 1))
+    path_count[$path]=$((${path_count[$path]:-0} + 1))
+    ((status >= 400)) && ((errors += 1))
+    ((status >= 500)) && ((server_errors += 1))
+    hour="${ts#*:}"
     hour="${hour%%:*}"
-    hour_count["$hour"]=$((${hour_count["$hour"]:-0} + 1))
+    hour_count[$hour]=$((${hour_count[$hour]:-0} + 1))
+  done <"$log_file"
 
-  done <"$LOG_FILE"
+  local error_rate server_rate
+  error_rate="$(calc_rate "$errors" "$total")"
+  server_rate="$(calc_rate "$server_errors" "$total")"
 
-  # Calculate error rates
-  local error_rate="0.00"
-  local server_error_rate="0.00"
-
-  if ((total_requests > 0)); then
-    error_rate=$(awk -v e="$error_requests" -v t="$total_requests" \
-      'BEGIN { printf "%.2f", (e/t)*100 }')
-
-    server_error_rate=$(awk -v e="$server_errors" -v t="$total_requests" \
-      'BEGIN { printf "%.2f", (e/t)*100 }')
-  fi
-
-  # Check whether 5xx error rate exceeds threshold
-  if awk -v rate="$server_error_rate" -v threshold="$ERROR_THRESHOLD" \
-    'BEGIN { exit !(rate > threshold) }'; then
-
-    local alert_message
-    alert_message="ALERT: 5xx error rate is ${server_error_rate}% on ${ANALYSIS_DATE}. Threshold: ${ERROR_THRESHOLD}%."
-
-    if ! send_alert "$alert_message"; then
-      return 3
+  local rc=0
+  if exceeds_threshold "$server_rate" "$threshold"; then
+    local msg="ALERT: 5xx error rate is ${server_rate}% on ${day}. Threshold: ${threshold}%."
+    if [[ "${ICECTL_DRY_RUN:-0}" == "1" ]]; then
+      log_info "DRY-RUN: Would send alert: $msg"
+    else
+      send_alert "$msg" || rc=3
     fi
   else
     log_info "5xx error rate is within the configured threshold."
   fi
 
-  # Find busiest hour
-  local busiest_hour="N/A"
-  local busiest_count=0
-  local busiest_data
-
-  if ((total_requests > 0)); then
-    busiest_data=$(
-      for hour in "${!hour_count[@]}"; do
-        printf '%s %s\n' "${hour_count[$hour]}" "$hour"
-      done | sort -rn | head -1
-    )
-
-    busiest_count="${busiest_data%% *}"
-    busiest_hour="${busiest_data#* }"
+  local busiest_hour="N/A" busiest_count=0 line
+  if ((total > 0)); then
+    line="$(_sorted_top10 hour_count | head -1)"
+    busiest_count="${line%%$'\t'*}"
+    busiest_hour="${line#*$'\t'}"
   fi
 
-  # Display top 10 entries
-  local key
-
-  print_top10() {
-    local -n arr="$1"
-
-    for key in "${!arr[@]}"; do
-      printf '%s\t%s\n' "${arr[$key]}" "$key"
-    done | sort -rn | head -10 |
-      while IFS=$'\t' read -r count name; do
-        printf "%-10s %s\n" "$count" "$name"
-      done
-  }
-
-  # Generate text report
-  if [[ "$OUTPUT_FORMAT" == "text" ]]; then
-    echo "===== TRAFFIC SUMMARY ====="
-    echo "Analysis date: $ANALYSIS_DATE"
-    echo "Total requests: $total_requests"
-    echo "Error requests: $error_requests"
-    echo "Error rate: $error_rate%"
-    echo "5xx errors: $server_errors"
-    echo "5xx error rate: $server_error_rate%"
-    echo "Busiest hour: $busiest_hour"
-    echo "Requests during busiest hour: $busiest_count"
-
-    echo
-    echo "===== TOP 10 STATUS CODES ====="
-    print_top10 status_count
-
-    echo
-    echo "===== TOP 10 IP ADDRESSES ====="
-    print_top10 ip_count
-
-    echo
-    echo "===== TOP 10 REQUEST PATHS ====="
-    print_top10 path_count
-  fi
-
-  # Generate HTML table rows from an associative array
-  html_rows() {
-    local -n arr="$1"
-    local key count name escaped_name
-
-    for key in "${!arr[@]}"; do
-      printf '%s\t%s\n' "${arr[$key]}" "$key"
-    done | sort -rn | head -10 |
-      while IFS=$'\t' read -r count name; do
-        escaped_name=$(jq -nr --arg value "$name" '$value | @html')
-        printf '<tr><td>%s</td><td>%s</td></tr>\n' \
-          "$escaped_name" "$count"
-      done
-  }
-
-  # Generate JSON report
-  if [[ "$OUTPUT_FORMAT" == "json" ]]; then
-    jq -n \
-      --arg date "$ANALYSIS_DATE" \
-      --argjson total "$total_requests" \
-      --argjson errors "$error_requests" \
-      --arg error_rate "$error_rate" \
-      --argjson server_errors "$server_errors" \
-      --arg server_error_rate "$server_error_rate" \
-      --arg busiest_hour "$busiest_hour" \
-      --argjson busiest_count "$busiest_count" \
-      --argjson status "$(for key in "${!status_count[@]}"; do
-        printf '%s\t%s\n' "$key" "${status_count[$key]}"
-      done | jq -Rn '
-                [inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries
-            ')" \
-      --argjson ips "$(for key in "${!ip_count[@]}"; do
-        printf '%s\t%s\n' "$key" "${ip_count[$key]}"
-      done | jq -Rn '
-                [inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries
-            ')" \
-      --argjson paths "$(for key in "${!path_count[@]}"; do
-        printf '%s\t%s\n' "$key" "${path_count[$key]}"
-      done | jq -Rn '
-                [inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries
-            ')" \
-      '{
-                analysis_date: $date,
-                total_requests: $total,
-                error_requests: $errors,
-                error_rate: $error_rate,
-                server_errors: $server_errors,
-                server_error_rate: $server_error_rate,
-                busiest_hour: $busiest_hour,
-                busiest_hour_requests: $busiest_count,
-                status_codes: $status,
-                ip_addresses: $ips,
-                request_paths: $paths
-            }'
-  fi
-
-  # Generate HTML report
-  if [[ "$OUTPUT_FORMAT" == "html" ]]; then
-    cat <<EOF
+  case "$format" in
+    text)
+      echo "===== TRAFFIC SUMMARY ====="
+      echo "Analysis date: $day"
+      echo "Total requests: $total"
+      echo "Error requests: $errors"
+      echo "Error rate: $error_rate%"
+      echo "5xx errors: $server_errors"
+      echo "5xx error rate: $server_rate%"
+      echo "Busiest hour: $busiest_hour"
+      echo "Requests during busiest hour: $busiest_count"
+      echo
+      echo "===== TOP 10 STATUS CODES ====="
+      print_top10 status_count
+      echo
+      echo "===== TOP 10 IP ADDRESSES ====="
+      print_top10 ip_count
+      echo
+      echo "===== TOP 10 REQUEST PATHS ====="
+      print_top10 path_count
+      ;;
+    json)
+      jq -n \
+        --arg date "$day" \
+        --argjson total "$total" \
+        --argjson errors "$errors" \
+        --arg error_rate "$error_rate" \
+        --argjson server_errors "$server_errors" \
+        --arg server_rate "$server_rate" \
+        --arg busiest_hour "$busiest_hour" \
+        --argjson busiest_count "$busiest_count" \
+        --argjson status "$(map_json status_count)" \
+        --argjson ips "$(map_json ip_count)" \
+        --argjson paths "$(map_json path_count)" \
+        '{analysis_date: $date, total_requests: $total, error_requests: $errors,
+          error_rate: $error_rate, server_errors: $server_errors,
+          server_error_rate: $server_rate, busiest_hour: $busiest_hour,
+          busiest_hour_requests: $busiest_count, status_codes: $status,
+          ip_addresses: $ips, request_paths: $paths}'
+      ;;
+    html)
+      cat <<HTML
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -422,57 +291,52 @@ logs_analyze() {
 </head>
 <body>
     <h1>Traffic Analysis Report</h1>
-
     <h2>Summary</h2>
     <table>
         <tr><th>Metric</th><th>Value</th></tr>
-        <tr><td>Date</td><td>$ANALYSIS_DATE</td></tr>
-        <tr><td>Total requests</td><td>$total_requests</td></tr>
-        <tr><td>Error requests</td><td>$error_requests</td></tr>
+        <tr><td>Date</td><td>$day</td></tr>
+        <tr><td>Total requests</td><td>$total</td></tr>
+        <tr><td>Error requests</td><td>$errors</td></tr>
         <tr><td>Error rate</td><td>$error_rate%</td></tr>
         <tr><td>5xx errors</td><td>$server_errors</td></tr>
-        <tr><td>5xx error rate</td><td>$server_error_rate%</td></tr>
+        <tr><td>5xx error rate</td><td>$server_rate%</td></tr>
         <tr><td>Busiest hour</td><td>$busiest_hour</td></tr>
         <tr><td>Busiest hour requests</td><td>$busiest_count</td></tr>
     </table>
-
     <h2>Top 10 Status Codes</h2>
     <table>
         <tr><th>Status</th><th>Count</th></tr>
-        $(html_rows status_count)
+$(html_rows status_count)
     </table>
-
     <h2>Top 10 IP Addresses</h2>
     <table>
         <tr><th>IP</th><th>Count</th></tr>
-        $(html_rows ip_count)
+$(html_rows ip_count)
     </table>
-
     <h2>Top 10 Request Paths</h2>
     <table>
         <tr><th>Path</th><th>Count</th></tr>
-        $(html_rows path_count)
+$(html_rows path_count)
     </table>
 </body>
 </html>
-EOF
-  fi
+HTML
+      ;;
+  esac
+  return "$rc"
 }
 
 cmd_logs() {
-  local subcommand="${1:-}"
-  shift || true
-
-  case "$subcommand" in
+  local sub="${1:-}"
+  case "$sub" in
+    "" | -h | --help) logs_help ;;
     analyze)
+      shift
       logs_analyze "$@"
       ;;
-    -h | --help | "")
-      logs_help
-      ;;
     *)
-      log_error "Unknown logs command: $subcommand"
-      logs_help
+      log_error "Unknown logs subcommand: $sub"
+      logs_help >&2
       return 2
       ;;
   esac
