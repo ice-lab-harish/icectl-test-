@@ -1,285 +1,235 @@
 #!/usr/bin/env bash
-
-# User management commands for icectl
+# User management commands for icectl.
+# Overridable for tests: ICECTL_ALLOWED_TEAMS, ICECTL_SHELLS_FILE, ICECTL_BACKUP_DIR
 
 users_help() {
-  cat <<'EOF'
+  cat <<'HELP'
 icectl users - User management commands
 
 USAGE:
-    icectl users onboard [OPTIONS]
+  icectl users onboard [OPTIONS]
 
 COMMANDS:
-    onboard          Onboard or remove users from a CSV file
+  onboard          Create or remove users from a CSV file
 
 OPTIONS:
-    -f FILE          CSV input file (required)
-    -n               Dry-run mode
-    -v               Verbose mode
-    -h, --help       Display help
+  -f FILE          CSV input file (required)
+  -n               Dry-run: report what would happen, change nothing
+  -v               Verbose (show DEBUG messages)
+  -h, --help       Show this help
+
+CSV FORMAT:
+  username,full_name,team,shell,action     (action: create | remove)
+
+EXIT CODES:
+  0 success   1 invalid rows or runtime failure   2 usage error
 
 EXAMPLES:
-    icectl users onboard -f users.csv
-    icectl users onboard -f users.csv -n
-    icectl users onboard --help
-EOF
+  icectl users onboard -f users.csv -n
+  sudo icectl users onboard -f users.csv
+HELP
 }
 
-users_onboard_help() {
-  users_help
+# validate_user_row USERNAME TEAM SHELL ACTION
+# Prints the reason on stdout and returns 1 when the row is invalid.
+validate_user_row() {
+  local username="$1" team="$2" shell="$3" action="$4" t ok=1
+  local shells_file="${ICECTL_SHELLS_FILE:-/etc/shells}"
+
+  if [[ ! "$username" =~ ^[a-z][a-z0-9._-]{2,31}$ ]]; then
+    echo "Username: $username"
+    return 1
+  fi
+  for t in ${ICECTL_ALLOWED_TEAMS:-devs qa ops}; do
+    [[ "$team" == "$t" ]] && ok=0
+  done
+  if ((ok != 0)); then
+    echo "Team: $team"
+    return 1
+  fi
+  if ! grep -Fxq -- "$shell" "$shells_file" 2>/dev/null; then
+    echo "Shell: $shell"
+    return 1
+  fi
+  case "$action" in
+    create | remove) ;;
+    *)
+      echo "Action: $action"
+      return 1
+      ;;
+  esac
 }
 
 users_onboard() {
-  local CSV_FILE=""
-  local DRY_RUN=false
-  local VERBOSE=false
-  local invalid=0
-  local created=0
-  local removed=0
-  local skipped=0
+  local opt csv_file="" dry_run=0 verbose=0
+  local invalid=0 created=0 removed=0 skipped=0
+  local username full_name team shell action reason password uid home_dir
+  local backup_dir="${ICECTL_BACKUP_DIR:-/backup}"
 
-  local username full_name team shell action
-  local password uid home_dir
+  [[ "${ICECTL_DRY_RUN:-0}" == "1" ]] && dry_run=1
 
-  # Handle help
-  if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    users_onboard_help
+  if [[ "${1:-}" == "--help" ]]; then
+    users_help
     return 0
   fi
 
-  # Parse options
   OPTIND=1
-
   while getopts ":f:nvh" opt; do
     case "$opt" in
-      f) CSV_FILE="$OPTARG" ;;
-      n) DRY_RUN=true ;;
-      v) VERBOSE=true ;;
+      f) csv_file="$OPTARG" ;;
+      n) dry_run=1 ;;
+      v) verbose=1 ;;
       h)
-        users_onboard_help
+        users_help
         return 0
         ;;
       :)
         log_error "Option -$OPTARG requires an argument."
         return 2
         ;;
-      \?)
+      *)
         log_error "Invalid option: -$OPTARG"
-        users_onboard_help
         return 2
         ;;
     esac
   done
-
   shift $((OPTIND - 1))
 
-  if [[ $# -gt 0 ]]; then
+  if (($# > 0)); then
     log_error "Unexpected argument: $1"
     return 2
   fi
-
-  # Validate input
-  if ! require_arg "$CSV_FILE" "CSV file"; then
-    users_onboard_help
+  if ! require_arg "$csv_file" "CSV file (-f)"; then
+    users_help >&2
     return 2
   fi
-
-  if [[ ! -f "$CSV_FILE" || ! -r "$CSV_FILE" ]]; then
-    log_error "CSV file not found or not readable: $CSV_FILE"
+  if [[ ! -f "$csv_file" || ! -r "$csv_file" ]]; then
+    log_error "CSV file not found or not readable: $csv_file"
     return 1
   fi
 
-  # Check root privileges
-  if [[ "$EUID" -ne 0 ]]; then
-    log_error "User onboarding must be run as root."
+  if ((verbose == 1)); then export ICECTL_DEBUG=1; fi
+
+  # Root is only needed when we actually change the system.
+  if ((dry_run == 0 && EUID != 0)); then
+    log_error "User onboarding must be run as root (or use --dry-run)."
     return 1
   fi
 
-  if [[ "$DRY_RUN" == true ]]; then
+  if ((dry_run == 1)); then
     log_info "Starting user onboarding in dry-run mode."
   else
     log_info "Starting user onboarding."
   fi
 
-  # Process CSV records, skipping the header
   while IFS=, read -r username full_name team shell action; do
-
-    if [[ "$VERBOSE" == true ]]; then
-      log_debug "Processing user: $username"
-    fi
-
-    # Skip blank lines
+    action="${action%$'\r'}"
     [[ -z "$username" ]] && continue
+    log_debug "Processing user: $username"
 
-    # Validate username
-    if [[ ! "$username" =~ ^[a-z][a-z0-9._-]{2,31}$ ]]; then
-      log_warn "INVALID: Username: $username"
+    if ! reason="$(validate_user_row "$username" "$team" "$shell" "$action")"; then
+      log_warn "INVALID: $reason"
       ((invalid += 1))
       continue
     fi
 
-    # Validate team
-    case "$team" in
-      devs | qa | ops) ;;
-      *)
-        log_warn "INVALID: Team: $team"
-        ((invalid += 1))
-        continue
-        ;;
-    esac
-
-    # Validate shell
-    if ! grep -Fxq "$shell" /etc/shells; then
-      log_warn "INVALID: Shell: $shell"
-      ((invalid += 1))
-      continue
-    fi
-
-    # Process requested action
     case "$action" in
       create)
-
         if id -u "$username" >/dev/null 2>&1; then
-          ((skipped += 1))
           log_info "SKIPPED: User already exists: $username"
+          ((skipped += 1))
           continue
         fi
-
-        if [[ "$DRY_RUN" == true ]]; then
-          if ! getent group "$team" >/dev/null; then
-            log_info "DRY-RUN: Would create group: $team"
-          fi
-
+        if ((dry_run == 1)); then
+          getent group "$team" >/dev/null || log_info "DRY-RUN: Would create group: $team"
           log_info "DRY-RUN: Would create user: $username"
-          log_info "DRY-RUN: Would generate password and force password change"
-          log_info "DRY-RUN: Would save credentials to /backup/user-passwords.txt"
-        else
-          if ! getent group "$team" >/dev/null; then
-            if ! groupadd "$team"; then
-              log_error "Failed to create group: $team"
-              return 1
-            fi
-            log_info "Group created: $team"
-          fi
-
-          if ! useradd -m -s "$shell" -g "$team" -c "$full_name" "$username"; then
-            log_error "Failed to create user: $username"
-            return 1
-          fi
-
-          password=$(openssl rand -hex 8)
-
-          if ! printf '%s:%s\n' "$username" "$password" | chpasswd; then
-            log_error "Failed to set password for: $username"
-            return 1
-          fi
-
-          chage -d 0 "$username"
-
-          mkdir -p /backup
-          touch /backup/user-passwords.txt
-          chown root:root /backup/user-passwords.txt
-          chmod 600 /backup/user-passwords.txt
-          printf '%s,%s\n' "$username" "$password" >>/backup/user-passwords.txt
-
-          log_info "CREATED: $username"
-          ((created += 1))
+          log_info "DRY-RUN: Would set a random password and force change at first login"
+          log_info "DRY-RUN: Would save credentials to $backup_dir/user-passwords.txt"
+          continue
         fi
+        if ! getent group "$team" >/dev/null; then
+          groupadd "$team" || {
+            log_error "Failed to create group: $team"
+            return 1
+          }
+          log_info "Group created: $team"
+        fi
+        useradd -m -s "$shell" -g "$team" -c "$full_name" "$username" || {
+          log_error "Failed to create user: $username"
+          return 1
+        }
+        password="$(openssl rand -hex 8)"
+        printf '%s:%s\n' "$username" "$password" | chpasswd || {
+          log_error "Failed to set password for: $username"
+          return 1
+        }
+        chage -d 0 "$username"
+        mkdir -p "$backup_dir"
+        (
+          umask 077
+          printf '%s,%s\n' "$username" "$password" >>"$backup_dir/user-passwords.txt"
+        )
+        log_info "CREATED: $username"
+        ((created += 1))
         ;;
-
       remove)
-
         if ! id -u "$username" >/dev/null 2>&1; then
           log_info "SKIPPED: User does not exist: $username"
           ((skipped += 1))
           continue
         fi
-
-        uid=$(id -u "$username")
-
+        uid="$(id -u "$username")"
         if ((uid < 1000)); then
           log_warn "Refusing to remove system account: $username (UID: $uid)"
           ((invalid += 1))
           continue
         fi
-
-        home_dir=$(getent passwd "$username" | cut -d: -f6)
-
-        if [[ "$DRY_RUN" == true ]]; then
+        home_dir="$(getent passwd "$username" | cut -d: -f6)"
+        if ((dry_run == 1)); then
           log_info "DRY-RUN: Would lock user: $username"
           log_info "DRY-RUN: Would archive home directory: $home_dir"
           log_info "DRY-RUN: Would delete user: $username"
-        else
-          if ! usermod -L "$username"; then
-            log_error "Failed to lock user: $username"
-            return 1
-          fi
-
-          if [[ -n "$home_dir" && -d "$home_dir" ]]; then
-            mkdir -p /backup/users
-
-            if ! tar -czf "/backup/users/${username}-home-$(date +%Y%m%d%H%M%S).tar.gz" \
-              -C "$(dirname "$home_dir")" "$(basename "$home_dir")"; then
-              log_error "Failed to archive home directory: $home_dir"
-              return 1
-            fi
-          fi
-
-          if ! userdel -r "$username"; then
-            log_error "Failed to remove user: $username"
-            return 1
-          fi
-
-          log_info "REMOVED: $username"
-          ((removed += 1))
+          continue
         fi
-        ;;
-
-      *)
-        log_warn "INVALID: Action: $action"
-        ((invalid += 1))
+        usermod -L "$username" || {
+          log_error "Failed to lock user: $username"
+          return 1
+        }
+        if [[ -n "$home_dir" && -d "$home_dir" ]]; then
+          mkdir -p "$backup_dir/users"
+          tar -czf "$backup_dir/users/${username}-home-$(date +%Y%m%d%H%M%S).tar.gz" \
+            -C "$(dirname "$home_dir")" "$(basename "$home_dir")" || {
+            log_error "Failed to archive home directory: $home_dir"
+            return 1
+          }
+        fi
+        userdel -r "$username" || {
+          log_error "Failed to remove user: $username"
+          return 1
+        }
+        log_info "REMOVED: $username"
+        ((removed += 1))
         ;;
     esac
+  done < <(tail -n +2 "$csv_file")
 
-  done < <(tail -n +2 "$CSV_FILE")
-
-  # Display summary
-  log_info "========== ONBOARDING SUMMARY =========="
-  log_info "Created : $created"
-  log_info "Removed : $removed"
-  log_info "Skipped : $skipped"
-  log_info "Invalid : $invalid"
-  log_info "========================================"
-
-  if [[ "$DRY_RUN" == false ]] && ((created == 0 && removed == 0)); then
-    log_info "No account changes were made during this run."
-  fi
-
-  if ((invalid > 0)); then
-    return 1
-  fi
-
-  return 0
+  log_info "Summary: created=$created removed=$removed skipped=$skipped invalid=$invalid"
+  ((invalid == 0))
 }
 
-# Main users command dispatcher
 cmd_users() {
-  local subcommand="${1:-}"
-
-  if [[ -z "$subcommand" || "$subcommand" == "--help" || "$subcommand" == "-h" ]]; then
-    users_help
-    return 0
-  fi
-
-  shift
-
-  case "$subcommand" in
+  local sub="${1:-}"
+  case "$sub" in
+    "" | -h | --help)
+      users_help
+      ;;
     onboard)
+      shift
       users_onboard "$@"
       ;;
     *)
-      log_error "Unknown users subcommand: $subcommand"
-      users_help
+      log_error "Unknown users subcommand: $sub"
+      users_help >&2
       return 2
       ;;
   esac
