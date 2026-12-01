@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# icectl - InfraCloudEdge Operations CLI
+
+ICECTL_BIN="$(readlink -f -- "${BASH_SOURCE[0]}")"
+ICECTL_ROOT="$(dirname -- "$(dirname -- "$ICECTL_BIN")")"
+
+# Works from the source tree and from an installed PREFIX.
+if [[ -f "$ICECTL_ROOT/lib/log.sh" ]]; then
+  ICECTL_HOME="$ICECTL_ROOT"
+elif [[ -f "$ICECTL_ROOT/lib/icectl/lib/log.sh" ]]; then
+  ICECTL_HOME="$ICECTL_ROOT/lib/icectl"
+else
+  echo "icectl: cannot locate its libraries under $ICECTL_ROOT" >&2
+  exit 1
+fi
+
+# shellcheck source=lib/log.sh
+source "$ICECTL_HOME/lib/log.sh"
+# shellcheck source=lib/utils.sh
+source "$ICECTL_HOME/lib/utils.sh"
+# shellcheck source=lib/config.sh
+source "$ICECTL_HOME/lib/config.sh"
+
+read -r ICECTL_VERSION <"$ICECTL_HOME/VERSION"
+
+show_help() {
+  cat <<'HELP'
+icectl - InfraCloudEdge Operations CLI
+
+USAGE:
+  icectl [GLOBAL OPTIONS] COMMAND [ARGS]
+
+COMMANDS:
+  users onboard   Create or remove users from a CSV file
+  logs analyze    Analyze web server logs
+  deploy          Deploy, list or roll back an application release
+  fleet run       Run a command or script across a host group
+  gh audit        Audit GitHub repositories
+  health          Check host health
+  version         Print version
+  help [COMMAND]  Show help
+
+GLOBAL OPTIONS:
+  --quiet         Only WARN and ERROR messages
+  --debug         Show DEBUG messages
+  --dry-run       Show what would change; change nothing
+  --log-level L   DEBUG, INFO, WARN or ERROR
+  -h, --help      Show this help
+  --version       Print version
+
+Run 'icectl COMMAND --help' for command help.
+Config order: defaults, /etc/icectl.conf, ~/.config/icectl.conf,
+environment (ICECTL_*), then command-line flags.
+HELP
+}
+
+dispatch_command() {
+  local command="$1"
+  shift
+  case "$command" in
+    users | logs | deploy | fleet | gh | health) ;;
+    *)
+      log_error "Unknown command: $command"
+      show_help >&2
+      return 2
+      ;;
+  esac
+  # shellcheck source=/dev/null
+  source "$ICECTL_HOME/commands/$command.sh"
+  if ! declare -F "cmd_$command" >/dev/null; then
+    log_error "Command function missing: cmd_$command"
+    return 1
+  fi
+  "cmd_$command" "$@"
+}
+
+main() {
+  load_config
+
+  while (($# > 0)); do
+    case "$1" in
+      --quiet) ICECTL_QUIET=1 ;;
+      --debug) ICECTL_DEBUG=1 ;;
+      --dry-run) ICECTL_DRY_RUN=1 ;;
+      --log-level)
+        [[ -n "${2:-}" ]] || {
+          log_error "--log-level needs a value"
+          return 2
+        }
+        ICECTL_LOG_LEVEL="${2^^}"
+        shift
+        ;;
+      --log-level=*)
+        ICECTL_LOG_LEVEL="${1#*=}"
+        ICECTL_LOG_LEVEL="${ICECTL_LOG_LEVEL^^}"
+        ;;
+      -h | --help)
+        show_help
+        return 0
+        ;;
+      --version)
+        echo "icectl $ICECTL_VERSION"
+        return 0
+        ;;
+      -*)
+        log_error "Unknown global option: $1"
+        return 2
+        ;;
+      *) break ;;
+    esac
+    shift
+  done
+  export ICECTL_QUIET ICECTL_DEBUG ICECTL_DRY_RUN ICECTL_LOG_LEVEL
+
+  if (($# == 0)); then
+    show_help
+    return 0
+  fi
+
+  local command="$1"
+  shift
+  case "$command" in
+    version) echo "icectl $ICECTL_VERSION" ;;
+    help)
+      if (($# == 0)); then show_help; else dispatch_command "$1" --help; fi
+      ;;
+    *) dispatch_command "$command" "$@" ;;
+  esac
+}
+
+# Run only when executed, not when sourced (lets bats source this file).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -uo pipefail
+  main "$@"
+  exit $?
+fi
