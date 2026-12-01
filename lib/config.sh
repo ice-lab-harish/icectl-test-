@@ -13,6 +13,22 @@ declare -gA ICECTL_DEFAULTS=(
   [ICECTL_RETRY_SLEEP]=1
   [ICECTL_ALERT_LOG]=""
   [WEBHOOK_URL]=""
+  [ICECTL_APP_DIR]=/opt/acme-app
+  [ICECTL_ARTIFACT_DIR]=/srv/artifacts
+  [ICECTL_LOCK_FILE]=/var/lock/acme-deploy.lock
+  [ICECTL_SERVICE]=acme-app
+  [ICECTL_HEALTH_URL]=http://localhost/health
+  [ICECTL_HEALTH_ATTEMPTS]=10
+  [ICECTL_HEALTH_SLEEP]=3
+  [ICECTL_KEEP_RELEASES]=4
+  [ICECTL_APP_DIR]=/opt/acme-app
+  [ICECTL_ARTIFACT_DIR]=/srv/artifacts
+  [ICECTL_LOCK_FILE]=/var/lock/acme-deploy.lock
+  [ICECTL_SERVICE]=acme-app
+  [ICECTL_HEALTH_URL]=http://localhost/health
+  [ICECTL_HEALTH_ATTEMPTS]=10
+  [ICECTL_HEALTH_SLEEP]=3
+  [ICECTL_KEEP_RELEASES]=4
 )
 
 load_config() {

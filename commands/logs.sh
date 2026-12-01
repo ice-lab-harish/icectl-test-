@@ -31,39 +31,6 @@ EXAMPLES:
 HELP
 }
 
-alert_log_path() {
-  echo "${ICECTL_ALERT_LOG:-${HOME:-/tmp}/.local/state/icectl/alerts.log}"
-}
-
-alert_log_write() {
-  local f
-  f="$(alert_log_path)"
-  ensure_dir "$(dirname -- "$f")" || return 0
-  printf '[%(%Y-%m-%d %H:%M:%S)T] ERROR: %s\n' -1 "$*" >>"$f"
-}
-
-send_alert() {
-  local message="$1" attempt=1 max=3 payload
-  if [[ -z "${WEBHOOK_URL:-}" ]]; then
-    alert_log_write "WEBHOOK_URL is not configured. $message"
-    log_error "WEBHOOK_URL is not configured."
-    return 1
-  fi
-  payload="$(jq -n --arg message "$message" '{message: $message}')"
-  while ((attempt <= max)); do
-    if curl --fail --silent --show-error --max-time 10 \
-      -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL" >/dev/null; then
-      log_info "Alert sent successfully."
-      return 0
-    fi
-    alert_log_write "Alert delivery failed (attempt $attempt/$max): $message"
-    if ((attempt < max)); then sleep "$((attempt * ${ICECTL_RETRY_SLEEP:-1}))"; fi
-    ((attempt += 1))
-  done
-  log_error "Alert delivery failed after $max attempts."
-  return 1
-}
-
 # valid_date YYYY-MM-DD: real calendar date?
 valid_date() {
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] &&
