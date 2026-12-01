@@ -53,14 +53,6 @@ exceeds_threshold() {
   awk -v r="$1" -v t="$2" 'BEGIN { exit !(r > t) }'
 }
 
-_html_escape() {
-  local v="$1"
-  v="${v//&/&amp;}"
-  v="${v//</&lt;}"
-  v="${v//>/&gt;}"
-  v="${v//\"/&quot;}"
-  printf '%s' "$v"
-}
 
 # _sorted_top10 ARRAYNAME -> "count<TAB>key" lines, highest first
 _sorted_top10() {

@@ -47,3 +47,14 @@ die() {
   log_error "$*"
   exit 1
 }
+
+# Escape text for safe inclusion in HTML
+_html_escape() {
+  local v="$1"
+  v="${v//&/&amp;}"
+  v="${v//</&lt;}"
+  v="${v//>/&gt;}"
+  v="${v//\"/&quot;}"
+  v="${v//\'/&#39;}"
+  printf '%s' "$v"
+}

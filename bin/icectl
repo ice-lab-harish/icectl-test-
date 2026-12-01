@@ -20,8 +20,6 @@ source "$ICECTL_HOME/lib/log.sh"
 source "$ICECTL_HOME/lib/utils.sh"
 # shellcheck source=lib/alert.sh
 source "$ICECTL_HOME/lib/alert.sh"
-# shellcheck source=lib/alert.sh
-source "$ICECTL_HOME/lib/alert.sh"
 # shellcheck source=lib/config.sh
 source "$ICECTL_HOME/lib/config.sh"
 
