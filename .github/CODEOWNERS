@@ -1,2 +1,8 @@
 # Default reviewers for all files
 * @ice-lab-harish/reviewers
+
+# Library changes require the reviewers team
+/lib/ @ice-lab-harish/reviewers
+
+# Workflow changes require InfraCloudEdge
+/.github/workflows/ @InfraCloudEdge
