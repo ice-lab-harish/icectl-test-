@@ -31,6 +31,7 @@ jobs:
           mkdir -p "$HOME/apt-cache/partial"
           sudo apt-get update
           sudo apt-get -o Dir::Cache::archives="$HOME/apt-cache" install -y shellcheck shfmt
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/apt-cache"
 
       - name: Run lint
         run: make lint
