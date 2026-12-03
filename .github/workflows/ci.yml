@@ -12,3 +12,10 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+
+jobs:
+  validate:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Confirm workflow execution
+        run: echo "CI workflow triggered successfully"
