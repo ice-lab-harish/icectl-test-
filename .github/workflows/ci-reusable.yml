@@ -1,0 +1,60 @@
+name: Reusable CI Checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Cache APT packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-cache
+          key: apt-lint-${{ runner.os }}-${{ runner.arch }}-shellcheck-shfmt
+
+      - name: Install lint tools
+        run: |
+          mkdir -p "$HOME/apt-cache/partial"
+          sudo apt-get update
+          sudo apt-get -o Dir::Cache::archives="$HOME/apt-cache" install -y shellcheck shfmt
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/apt-cache"
+
+      - name: Run lint
+        run: make lint
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Cache Bats
+        id: cache-bats
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.local
+          key: bats-1.10.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Bats
+        if: steps.cache-bats.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch v1.10.0 https://github.com/bats-core/bats-core.git /tmp/bats-core
+          /tmp/bats-core/install.sh "$HOME/.local"
+
+      - name: Add Bats to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: make test
