@@ -14,8 +14,56 @@ on:
       - '**/*.md'
 
 jobs:
-  validate:
+  lint:
     runs-on: ubuntu-22.04
     steps:
-      - name: Confirm workflow execution
-        run: echo "CI workflow triggered successfully"
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck shfmt
+
+      - name: Run lint
+        run: make lint
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Bats
+        run: |
+          git clone --depth 1 --branch v1.10.0 https://github.com/bats-core/bats-core.git /tmp/bats-core
+          sudo /tmp/bats-core/install.sh /usr/local
+      - name: Run tests
+        run: make test
+
+  package:
+    runs-on: ubuntu-22.04
+    needs:
+      - lint
+      - test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create package
+        run: |
+          tar -czf "icectl-${GITHUB_SHA}.tar.gz" \
+            bin/ commands/ lib/ etc/ \
+            VERSION Makefile README.md
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: icectl-${{ github.sha }}
+          path: icectl-${{ github.sha }}.tar.gz
+          if-no-files-found: error
