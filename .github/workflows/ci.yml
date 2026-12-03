@@ -58,7 +58,7 @@ jobs:
       - name: Create package
         run: |
           tar -czf "icectl-${GITHUB_SHA}.tar.gz" \
-            bin/ commands/ lib/ etc/ man/ \
+            bin/ commands/ lib/ etc/ \
             VERSION Makefile README.md
 
       - name: Upload package artifact
