@@ -18,12 +18,11 @@ jobs:
     steps:
       - name: Copy verified ACME 1.2 artifact
         run: |
-          sudo test -f /srv/artifacts/acme-1.2.tar.gz
-          sudo test -f /srv/artifacts/acme-1.2.tar.gz.sha256
-          sudo sha256sum -c /srv/artifacts/acme-1.2.tar.gz.sha256
+          test -f /srv/artifacts/acme-1.2.tar.gz
+          test -f /srv/artifacts/acme-1.2.tar.gz.sha256
+          sha256sum -c /srv/artifacts/acme-1.2.tar.gz.sha256
           mkdir -p "$RUNNER_TEMP/acme-artifact"
-          sudo cp /srv/artifacts/acme-1.2.tar.gz* "$RUNNER_TEMP/acme-artifact/"
-          sudo chown -R "$USER":"$(id -gn)" "$RUNNER_TEMP/acme-artifact"
+          cp /srv/artifacts/acme-1.2.tar.gz* "$RUNNER_TEMP/acme-artifact/"
 
       - name: Upload ACME artifact
         uses: actions/upload-artifact@v4
