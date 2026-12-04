@@ -1,4 +1,5 @@
 # icectl — InfraCloudEdge Operations CLI
+[![CI](https://github.com/ice-lab-harish/icectl-test-/actions/workflows/ci.yml/badge.svg)](https://github.com/ice-lab-harish/icectl-test-/actions/workflows/ci.yml)
 
 `icectl` is a Bash-based operations CLI that brings common infrastructure and DevOps tasks together under one command.
 
