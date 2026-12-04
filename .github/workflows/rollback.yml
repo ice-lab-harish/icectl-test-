@@ -1,0 +1,54 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        type: choice
+        required: true
+        options:
+          - staging
+          - production
+      version:
+        description: "Version to deploy (e.g. v1.2.0). Leave empty for automatic rollback."
+        type: string
+        required: false
+        default: ""
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, linux, x64, "${{ inputs.environment }}"]
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Deploy or rollback
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          DEPLOY="/home/ubuntu/task12-icectl/commands/deploy.sh"
+
+          if [ -z "$VERSION" ]; then
+            sudo "$DEPLOY" --rollback
+          else
+            VERSION="${VERSION#v}"
+            VERSION="${VERSION%.0}"
+
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid version: $VERSION"
+              exit 1
+            fi
+
+            set +e
+            sudo "$DEPLOY" "$VERSION"
+            result=$?
+            set -e
+
+            if [ "$result" -eq 2 ]; then
+              echo "Deployment failed; automatic rollback completed."
+            elif [ "$result" -ne 0 ]; then
+              exit "$result"
+            fi
+          fi
+
+          curl -fsS http://localhost:8080/health
