@@ -48,9 +48,9 @@ jobs:
         env:
           APP_PORT: ${{ vars.APP_PORT }}
         run: |
-          sudo install -d /srv/artifacts
-          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
-          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
+          install -d /srv/artifacts
+          install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
+          install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
           sudo /home/ubuntu/task12-icectl/commands/deploy.sh 1.2
           curl -fsS "http://localhost:${APP_PORT}/health"
 
@@ -70,9 +70,9 @@ jobs:
         env:
           APP_PORT: ${{ vars.APP_PORT }}
         run: |
-          sudo install -d /srv/artifacts
-          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
-          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
+          install -d /srv/artifacts
+          install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
+          install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
           sudo /home/ubuntu/task12-icectl/commands/deploy.sh 1.2
           curl -fsS "http://localhost:${APP_PORT}/health"
 
