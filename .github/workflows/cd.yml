@@ -1,0 +1,87 @@
+name: CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  deployments: write
+
+jobs:
+  prepare-artifact:
+    name: Prepare verified ACME artifact
+    runs-on: [self-hosted, linux, x64, production]
+    steps:
+      - name: Copy verified ACME 1.2 artifact
+        run: |
+          sudo test -f /srv/artifacts/acme-1.2.tar.gz
+          sudo test -f /srv/artifacts/acme-1.2.tar.gz.sha256
+          sudo sha256sum -c /srv/artifacts/acme-1.2.tar.gz.sha256
+          mkdir -p "$RUNNER_TEMP/acme-artifact"
+          sudo cp /srv/artifacts/acme-1.2.tar.gz* "$RUNNER_TEMP/acme-artifact/"
+          sudo chown -R "$USER":"$(id -gn)" "$RUNNER_TEMP/acme-artifact"
+
+      - name: Upload ACME artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: acme-1.2
+          path: ${{ runner.temp }}/acme-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy-staging:
+    name: Deploy to staging
+    needs: prepare-artifact
+    runs-on: [self-hosted, linux, x64, staging]
+    environment: staging
+    steps:
+      - name: Download verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: acme-1.2
+          path: ${{ runner.temp }}/acme-artifact
+
+      - name: Deploy application
+        env:
+          APP_PORT: ${{ vars.APP_PORT }}
+        run: |
+          sudo install -d /srv/artifacts
+          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
+          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
+          sudo /home/ubuntu/task12-icectl/commands/deploy.sh 1.2
+          curl -fsS "http://localhost:${APP_PORT}/health"
+
+  deploy-production:
+    name: Deploy to production
+    needs: deploy-staging
+    runs-on: [self-hosted, linux, x64, production]
+    environment: production
+    steps:
+      - name: Download same verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: acme-1.2
+          path: ${{ runner.temp }}/acme-artifact
+
+      - name: Deploy application
+        env:
+          APP_PORT: ${{ vars.APP_PORT }}
+        run: |
+          sudo install -d /srv/artifacts
+          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz" /srv/artifacts/
+          sudo install -m 0644 "$RUNNER_TEMP/acme-artifact/acme-1.2.tar.gz.sha256" /srv/artifacts/
+          sudo /home/ubuntu/task12-icectl/commands/deploy.sh 1.2
+          curl -fsS "http://localhost:${APP_PORT}/health"
+
+      - name: Send deployment notification
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          curl -fsS -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"text\":\"ACME version 1.2 deployed to production. Commit: ${GITHUB_SHA}. Workflow actor: ${GITHUB_ACTOR}. Production environment approval was required.\"}" \
+            "$WEBHOOK_URL"
